@@ -158,7 +158,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
     : 0;
 
   return (
-    <aside className="w-full lg:w-[375px] xl:w-[400px] shrink-0 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 flex flex-col max-h-[820px]">
+    <aside className="w-full lg:w-[375px] xl:w-[400px] shrink-0 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 flex flex-col max-h-[calc(100dvh-148px)] lg:max-h-[820px]">
       {/* Tab Header */}
       <div className="flex items-center gap-1 p-2 border-b border-stone-200 dark:border-stone-800 bg-stone-50/70 dark:bg-stone-950/50 rounded-t-xl">
         {(

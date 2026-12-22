@@ -22,10 +22,11 @@ export const TopBar: React.FC<TopBarProps> = ({
   onNewWorld,
 }) => {
   return (
-    <header className="flex items-center justify-between gap-8 px-4 sm:px-6 py-3 border-b border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-950">
+    <header className="flex items-center justify-between gap-2 sm:gap-6 px-3 sm:px-6 py-2.5 sm:py-3 border-b border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-950">
       {/* Zone 1: Single-line Brand Title */}
-      <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight text-stone-900 dark:text-stone-100 whitespace-nowrap shrink-0">
-        Realms of the Ethnosphere
+      <h1 className="font-display text-base sm:text-xl font-bold tracking-tight text-stone-900 dark:text-stone-100 truncate min-w-0">
+        <span className="sm:hidden">Realms</span>
+        <span className="hidden sm:inline">Realms of the Ethnosphere</span>
       </h1>
 
       {/* Zone 2: Single-line Map Lens Selector */}
@@ -47,12 +48,12 @@ export const TopBar: React.FC<TopBarProps> = ({
       </nav>
 
       {/* Zone 3: Primary Action (Scenario + New World) */}
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         <select
           aria-label="World Region Preset"
           value={preset}
           onChange={(e) => onPresetChange(e.target.value as ScenarioPreset)}
-          className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-900 text-stone-800 dark:text-stone-200 focus:outline-none focus:ring-2 focus:ring-teal-600"
+          className="max-w-[132px] sm:max-w-none px-2 sm:px-2.5 py-1.5 text-xs font-medium rounded-lg border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-900 text-stone-800 dark:text-stone-200 focus:outline-none focus:ring-2 focus:ring-teal-600"
         >
           <option value="global">Full World</option>
           <option value="old_world">Old World Classic</option>
@@ -65,7 +66,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         <button
           type="button"
           onClick={() => onNewWorld(preset)}
-          className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white transition-colors whitespace-nowrap shrink-0"
+          className="px-3 sm:px-4 py-1.5 text-xs font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white transition-colors whitespace-nowrap shrink-0"
         >
           New World
         </button>
