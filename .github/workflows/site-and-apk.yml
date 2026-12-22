@@ -29,7 +29,7 @@ jobs:
 
       - name: Install dependencies and build web app
         run: |
-          npm install
+          npm install --legacy-peer-deps
           npm run build
 
       - name: Publish built site to gh-pages branch
@@ -38,7 +38,7 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./dist
 
-      - name: Check if GitHub Pages workflow mode is enabled
+      - name: Ensure GitHub Pages is enabled and deploy if workflow mode
         id: pages_check
         env:
           GH_TOKEN: ${{ github.token }}
@@ -47,7 +47,14 @@ jobs:
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/${{ github.repository }}/pages")
-          if [ "$STATUS" = "200" ] && grep -q '"build_type":"workflow"' /tmp/pages.json; then
+          if [ "$STATUS" = "404" ]; then
+            curl -s -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/pages" \
+              -d '{"source":{"branch":"gh-pages","path":"/"}}' || true
+            echo "workflow_mode=false" >> "$GITHUB_OUTPUT"
+          elif [ "$STATUS" = "200" ] && grep -q '"build_type":"workflow"' /tmp/pages.json; then
             echo "workflow_mode=true" >> "$GITHUB_OUTPUT"
           else
             echo "workflow_mode=false" >> "$GITHUB_OUTPUT"
@@ -85,17 +92,25 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure preinstalled Android SDK
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
+          SDK_MGR="${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDK_MGR" ]; then
+            yes | "$SDK_MGR" --sdk_root="${SDK_DIR}" --licenses > /dev/null 2>&1 || true
+          fi
 
       - name: Install dependencies and build web bundle
         run: |
-          npm install
+          npm install --legacy-peer-deps
           npm run build
 
       - name: Add Capacitor Android platform
         run: |
-          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+          npm install --legacy-peer-deps --no-save @capacitor/core@^7.6.0 @capacitor/cli@^7.6.0 @capacitor/android@^7.6.0
+          rm -rf android
           npx cap add android
           npx cap sync android
 
@@ -232,7 +247,7 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleRelease
+          ./gradlew assembleRelease --no-daemon
 
       - name: Copy signed APK and build single-file HTML page
         id: release_assets
@@ -241,7 +256,12 @@ jobs:
           TAG="v1.0.${{ github.run_number }}"
           APK_NAME="Realms-of-the-Ethnosphere-${TAG}.apk"
           HTML_NAME="Realms-of-the-Ethnosphere-${TAG}.html"
-          cp android/app/build/outputs/apk/release/app-release.apk "release-out/${APK_NAME}"
+          BUILT_APK=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$BUILT_APK" ]; then
+            echo "No release APK found!" >&2
+            exit 1
+          fi
+          cp "$BUILT_APK" "release-out/${APK_NAME}"
           node scripts/build-single-html.mjs "release-out/${HTML_NAME}"
 
           OWNER="${{ github.repository_owner }}"
@@ -281,3 +301,4 @@ jobs:
             release-out/*.html
             release-out/*.apk
           generate_release_notes: true
+          make_latest: true
