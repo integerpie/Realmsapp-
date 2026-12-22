@@ -1,0 +1,283 @@
+name: Deploy Site and Build Signed APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-and-apk
+  cancel-in-progress: false
+
+jobs:
+  deploy-site:
+    name: Build and Deploy Web Site
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies and build web app
+        run: |
+          npm install
+          npm run build
+
+      - name: Publish built site to gh-pages branch
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./dist
+
+      - name: Check if GitHub Pages workflow mode is enabled
+        id: pages_check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          STATUS=$(curl -s -o /tmp/pages.json -w "%{http_code}" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/pages")
+          if [ "$STATUS" = "200" ] && grep -q '"build_type":"workflow"' /tmp/pages.json; then
+            echo "workflow_mode=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "workflow_mode=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup GitHub Pages (workflow mode)
+        if: steps.pages_check.outputs.workflow_mode == 'true'
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact (workflow mode)
+        if: steps.pages_check.outputs.workflow_mode == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+      - name: Deploy to GitHub Pages (workflow mode)
+        if: steps.pages_check.outputs.workflow_mode == 'true'
+        uses: actions/deploy-pages@v4
+
+  build-signed-apk:
+    name: Build Signed Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies and build web bundle
+        run: |
+          npm install
+          npm run build
+
+      - name: Add Capacitor Android platform
+        run: |
+          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+          npx cap add android
+          npx cap sync android
+
+      - name: Resolve or create persistent signing keystore
+        id: keystore
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SECRET_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SECRET_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SECRET_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          RUN_NUM: ${{ github.run_number }}
+        run: |
+          python3 - << 'PY'
+          import base64, json, os, re, secrets, subprocess, urllib.request
+
+          repo = os.environ["REPO"]
+          token = os.environ["GH_TOKEN"]
+          run_num = os.environ["RUN_NUM"]
+          ks_path = "android/app/release.jks"
+
+          def gh_req(url, method="GET", data=None, headers=None):
+              hdrs = {
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "github-actions-apk-signer",
+              }
+              if headers:
+                  hdrs.update(headers)
+              req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+              with urllib.request.urlopen(req) as resp:
+                  return resp.read()
+
+          secret_b64 = os.environ.get("SECRET_B64", "").strip()
+          if secret_b64 and os.environ.get("SECRET_PASS") and os.environ.get("SECRET_ALIAS") and os.environ.get("SECRET_KEY_PASS"):
+              with open(ks_path, "wb") as f:
+                  f.write(base64.b64decode(re.sub(r"\s+", "", secret_b64)))
+              store_pass = os.environ["SECRET_PASS"]
+              key_alias = os.environ["SECRET_ALIAS"]
+              key_pass = os.environ["SECRET_KEY_PASS"]
+              print("Using persistent signing keystore from repository secrets.")
+          else:
+              # Zero-config persistent keystore stored in a private draft GitHub Release
+              releases = json.loads(gh_req(f"https://api.github.com/repos/{repo}/releases?per_page=100").decode())
+              draft = next((r for r in releases if r.get("tag_name") == "internal-signing-keystore"), None)
+              if draft and any(a["name"] == "release.jks" for a in draft.get("assets", [])) and any(a["name"] == "meta.json" for a in draft.get("assets", [])):
+                  print("Reusing persistent signing keystore from private draft release.")
+                  for asset in draft["assets"]:
+                      raw = gh_req(asset["url"], headers={"Accept": "application/octet-stream"})
+                      if asset["name"] == "release.jks":
+                          with open(ks_path, "wb") as f:
+                              f.write(raw)
+                      elif asset["name"] == "meta.json":
+                          meta = json.loads(raw.decode())
+                  store_pass = meta["store_pass"]
+                  key_alias = meta["key_alias"]
+                  key_pass = meta["key_pass"]
+              else:
+                  print("Generating new persistent signing keystore and saving to private draft release.")
+                  store_pass = secrets.token_urlsafe(20)
+                  key_pass = store_pass
+                  key_alias = "realms"
+                  subprocess.run([
+                      "keytool", "-genkeypair", "-v",
+                      "-keystore", ks_path,
+                      "-alias", key_alias,
+                      "-keyalg", "RSA",
+                      "-keysize", "2048",
+                      "-validity", "10000",
+                      "-storepass", store_pass,
+                      "-keypass", key_pass,
+                      "-dname", "CN=Realms of the Ethnosphere, O=Integerpie, C=US",
+                  ], check=True)
+
+                  if not draft:
+                      payload = json.dumps({
+                          "tag_name": "internal-signing-keystore",
+                          "name": "Internal Android Signing Keystore (Do Not Delete)",
+                          "body": "Private draft release holding the persistent APK signing keystore so updates install without uninstalling.",
+                          "draft": True,
+                      }).encode()
+                      draft = json.loads(gh_req(
+                          f"https://api.github.com/repos/{repo}/releases",
+                          method="POST",
+                          data=payload,
+                          headers={"Content-Type": "application/json"},
+                      ).decode())
+
+                  upload_base = draft["upload_url"].split("{")[0]
+                  with open(ks_path, "rb") as f:
+                      gh_req(f"{upload_base}?name=release.jks", method="POST", data=f.read(), headers={"Content-Type": "application/octet-stream"})
+                  meta_bytes = json.dumps({"store_pass": store_pass, "key_alias": key_alias, "key_pass": key_pass}).encode()
+                  gh_req(f"{upload_base}?name=meta.json", method="POST", data=meta_bytes, headers={"Content-Type": "application/json"})
+
+          # Mask credentials in logs and export to step env
+          print(f"::add-mask::{store_pass}")
+          print(f"::add-mask::{key_pass}")
+          with open(os.environ["GITHUB_ENV"], "a") as envf:
+              envf.write(f"KEYSTORE_PASS={store_pass}\n")
+              envf.write(f"KEY_ALIAS={key_alias}\n")
+              envf.write(f"KEY_PASS={key_pass}\n")
+
+          # Patch Android Gradle build for monotonic versionCode and release signing
+          gradle_path = "android/app/build.gradle"
+          with open(gradle_path, "r") as f:
+              txt = f.read()
+
+          txt = re.sub(r"versionCode\s+\d+", f"versionCode {run_num}", txt)
+          txt = re.sub(r'versionName\s+"[^"]+"', f'versionName "1.0.{run_num}"', txt)
+
+          signing_block = """    signingConfigs {
+                  release {
+                      storeFile file("release.jks")
+                      storePassword System.getenv("KEYSTORE_PASS")
+                      keyAlias System.getenv("KEY_ALIAS")
+                      keyPassword System.getenv("KEY_PASS")
+                  }
+              }
+          """
+          if "signingConfigs" not in txt:
+              txt = re.sub(r"(\n\s*buildTypes\s*\{)", "\n" + signing_block + r"\1", txt, count=1)
+          txt = re.sub(
+              r"(buildTypes\s*\{\s*release\s*\{)",
+              r"\1\n            signingConfig signingConfigs.release",
+              txt,
+              count=1,
+          )
+          with open(gradle_path, "w") as f:
+              f.write(txt)
+          PY
+
+      - name: Build signed release APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease
+
+      - name: Copy signed APK and build single-file HTML page
+        id: release_assets
+        run: |
+          mkdir -p release-out
+          TAG="v1.0.${{ github.run_number }}"
+          APK_NAME="Realms-of-the-Ethnosphere-${TAG}.apk"
+          HTML_NAME="Realms-of-the-Ethnosphere-${TAG}.html"
+          cp android/app/build/outputs/apk/release/app-release.apk "release-out/${APK_NAME}"
+          node scripts/build-single-html.mjs "release-out/${HTML_NAME}"
+
+          OWNER="${{ github.repository_owner }}"
+          REPO_NAME="${{ github.event.repository.name }}"
+          if [ "$REPO_NAME" = "${OWNER}.github.io" ]; then
+            SITE_URL="https://${OWNER}.github.io/"
+          else
+            SITE_URL="https://${OWNER}.github.io/${REPO_NAME}/"
+          fi
+          HTML_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${HTML_NAME}"
+          APK_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${APK_NAME}"
+
+          {
+            echo "site_url=${SITE_URL}"
+            echo "html_url=${HTML_URL}"
+            echo "apk_url=${APK_URL}"
+            echo "tag=${TAG}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Realms-of-the-Ethnosphere-Release
+          path: release-out/*
+
+      - name: Publish Single HTML Page and Signed APK to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Realms of the Ethnosphere v1.0.${{ github.run_number }}
+          body: |
+            ### Play & Download
+            - **Play Online (GitHub Pages)**: ${{ steps.release_assets.outputs.site_url }}
+            - **Single-File HTML Page (Offline / Standalone)**: ${{ steps.release_assets.outputs.html_url }}
+            - **Signed Android APK (Updates in-place without uninstalling)**: ${{ steps.release_assets.outputs.apk_url }}
+          files: |
+            release-out/*.html
+            release-out/*.apk
+          generate_release_notes: true

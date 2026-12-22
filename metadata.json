@@ -1,0 +1,6 @@
+{
+  "name": "Realms of the Ethnosphere",
+  "description": "Global interactive kingdom and ethnolinguistic world simulation merging Realmap's living sandbox engine with the 1,994-region Ethnosphere Atlas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
