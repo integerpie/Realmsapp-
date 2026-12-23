@@ -81,7 +81,7 @@ export const ToolPalette: React.FC<ToolPaletteProps> = ({
       </div>
 
       {/* Active Tool Hint */}
-      <p className="text-xs text-stone-600 dark:text-stone-400 min-h-[18px] px-0.5 truncate sm:whitespace-normal">
+      <p className="text-xs text-stone-600 dark:text-stone-400 min-h-[18px] px-0.5 truncate sm:whitespace-normal max-lg:landscape:hidden">
         {hint}
       </p>
     </div>

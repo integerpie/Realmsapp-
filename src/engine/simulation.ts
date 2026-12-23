@@ -118,6 +118,9 @@ export class RealmapSimulation {
   dC = true;
   dO = true;
   ovSig = '';
+  private ovVer = 0;
+  private ovImg: ImageData | null = null;
+  private kMap: Map<number, Kingdom> = new Map();
 
   auto = true;
   aid = true;
@@ -126,7 +129,7 @@ export class RealmapSimulation {
   lens: MapLens = 'realms';
   preset: ScenarioPreset = 'global';
   allianceSelection: number[] | null = null;
-  hintMessage = 'Click any city or realm to inspect its people. Scroll to zoom, drag with Pan to move.';
+  hintMessage = 'Tap any city or realm to inspect. Drag to pan, pinch to zoom.';
 
   // Precomputed fast pathfinding buffers (zero GC allocation per path)
   private visitStamp: Uint32Array;
@@ -170,8 +173,13 @@ export class RealmapSimulation {
   idx = (a: number, b: number) => b * this.wd + a;
   ok = (a: number, b: number) => a >= 0 && b >= 0 && a < this.wd && b < this.ht;
   walk = (i: number) => this.hh[i] >= 0.4 && this.hh[i] < 0.9;
-  kget = (id: number) => this.K.find((k) => k.id === id) || null;
-  kn = (id: number) => this.kget(id)?.name ?? '?';
+  kget = (id: number) => this.kMap.get(id) || null;
+  kn = (id: number) => this.kMap.get(id)?.name ?? '?';
+
+  private rebuildKMap() {
+    this.kMap.clear();
+    for (const k of this.K) this.kMap.set(k.id, k);
+  }
 
   cellLL(i: number, j: number): [number, number] {
     return [this.x0 + (i + 0.5) * this.res, this.lat0 - (j + 0.5) * this.res];
@@ -281,6 +289,7 @@ export class RealmapSimulation {
     this.dC = true;
     this.dO = true;
     this.K = [];
+    this.kMap.clear();
     this.C = [];
     this.U = [];
     this.R = {};
@@ -293,21 +302,24 @@ export class RealmapSimulation {
     this.tick = 0;
     this.nid = 0;
     this.cid = 0;
+    this.ovVer = 0;
     this.USED = new Set();
     this.affinityCache.clear();
     this.mkComp();
 
     if (preset !== 'empty') {
-      // Shuffle all eligible regions uniformly so every continent gets balanced coverage (no pw/area bias, no 72 cap)
+      // Uniformly shuffle eligible regions so every continent has balanced, uncrowded coverage
       const candidates = this.atlas.regions
         .filter((r) => this.filterRegionByPreset(r, preset))
         .slice()
         .sort(() => Math.random() - 0.5);
 
-      const minSpacing = preset === 'global' ? 5.8 : 3.6;
+      const minSpacing = preset === 'global' ? 7.2 : 4.6;
+      const maxKingdoms = preset === 'global' ? 250 : 200;
       const spots: Array<[number, number]> = [];
 
       for (const r of candidates) {
+        if (spots.length >= maxKingdoms) break;
         if (this.USED.has(r.name)) continue;
         const p = this.snapLand(r.cx, r.cy);
         if (!p) continue;
@@ -392,7 +404,8 @@ export class RealmapSimulation {
     prev[a] = a;
 
     let found = false;
-    while (head < tail) {
+    const maxVisit = isSea ? 26000 : 18000;
+    while (head < tail && tail < maxVisit) {
       const i = q[head++];
       if (i === b) {
         found = true;
@@ -543,6 +556,7 @@ export class RealmapSimulation {
     };
 
     this.K.push(k);
+    this.kMap.set(k.id, k);
     const c = this.addCity(id, px, py, 12, rg);
     this.USED.add(name);
     for (let dy = -3; dy <= 3; dy++) {
@@ -556,6 +570,7 @@ export class RealmapSimulation {
         }
       }
     }
+    this.ovVer++;
     this.dO = true;
     this.sel = id;
     this.say(`👑 The ${k.name} crown a ruler in ${c.name}`);
@@ -615,6 +630,9 @@ export class RealmapSimulation {
       }
     }
     this.K = this.K.filter((z) => z.id !== k);
+    this.kMap.delete(k);
+    this.ovVer++;
+    this.dO = true;
     this.pruneBL();
     this.U = this.U.filter((u) => u.k !== k);
     for (const e in this.R) {
@@ -741,7 +759,14 @@ export class RealmapSimulation {
       (L[o] || (L[o] = [])).push(i);
     }
 
+    const csByK = new Map<number, City[]>();
     for (const c of this.C) {
+      let arr = csByK.get(c.k);
+      if (!arr) {
+        arr = [];
+        csByK.set(c.k, arr);
+      }
+      arr.push(c);
       const i = this.idx(c.x, c.y);
       if (this.own[i] !== c.k && this.claim[i] < 0) {
         this.own[i] = c.k;
@@ -750,7 +775,7 @@ export class RealmapSimulation {
     }
 
     for (const k of this.K) {
-      const cs = this.C.filter((c) => c.k === k.id);
+      const cs = csByK.get(k.id) || [];
       const l = L[k.id] || [];
       const bud = cs.reduce((s, c) => s + 12 + c.pop * 3.1, 0);
       if (!cs.length) continue;
@@ -824,6 +849,7 @@ export class RealmapSimulation {
         if (this.claim[i] === o) this.claim[i] = -1;
       }
     }
+    this.ovVer++;
     this.dO = false;
   }
 
@@ -1165,6 +1191,25 @@ export class RealmapSimulation {
   }
 
   econ() {
+    const atWarSet = new Set<number>();
+    const warCountMap = new Map<number, number>();
+    for (const e in this.R) {
+      const r = this.R[e];
+      if (r.s === 'war') {
+        atWarSet.add(r.a);
+        atWarSet.add(r.b);
+        warCountMap.set(r.a, (warCountMap.get(r.a) || 0) + 1);
+        warCountMap.set(r.b, (warCountMap.get(r.b) || 0) + 1);
+      }
+    }
+    const blkCountMap = new Map<number, number>();
+    for (const u of this.U) {
+      if (u.t === 'wb' && u.sit && u.cid != null) {
+        blkCountMap.set(u.cid, (blkCountMap.get(u.cid) || 0) + 1);
+      }
+    }
+    const hasAnimals = this.AN.length > 0;
+
     for (const c of this.C.slice()) {
       const ci = this.idx(c.x, c.y);
       if (!this.walk(ci)) {
@@ -1201,20 +1246,17 @@ export class RealmapSimulation {
           ? Math.max(0.14, c.pop * 0.065 * (1 - c.pop / c.cv))
           : -(c.pop - c.cv) * 0.08;
 
-      const bl = this.U.filter((u) => u.t === 'wb' && u.sit && u.cid === c.id);
-      c.blk = bl.length;
+      c.blk = blkCountMap.get(c.id) || 0;
       if (c.blk) {
         c.pop = Math.max(2, c.pop - c.blk * 1.1);
         if (Math.random() < 0.08) this.say(`⚓ ${c.name} is under naval blockade`);
       }
 
-      if (!c.blk && this.shore(c.x, c.y, 2) >= 0 && c.pop > 12) {
+      if (!c.blk && portBonus > 0 && c.pop > 12) {
         const k = this.kget(c.k);
         if (k && (k.boats | 0) + (k.ships | 0) < 16 && k.gold > 25 && Math.random() < (k.stance === 'aggressive' ? 0.22 : 0.14)) {
           k.gold -= 22;
-          const atWar = Object.values(this.R).some(
-            (r) => r.s === 'war' && (r.a === k.id || r.b === k.id)
-          );
+          const atWar = atWarSet.has(k.id);
           if ((k.mil > 26 || atWar) && Math.random() < 0.55) {
             k.ships = (k.ships | 0) + 1;
           } else {
@@ -1224,23 +1266,25 @@ export class RealmapSimulation {
         }
       }
 
-      const q = this.AN.filter(
-        (a) => a.t !== 'wolf' && a.t !== 'fish' && !a.dead && Math.hypot(a.x - c.x, a.y - c.y) < 6
-      );
-      if (q.length && Math.random() < 0.28) {
-        q[0].dead = 1;
-        c.pop += 1.5;
+      if (hasAnimals) {
+        const q = this.AN.find(
+          (a) => a.t !== 'wolf' && a.t !== 'fish' && !a.dead && Math.hypot(a.x - c.x, a.y - c.y) < 6
+        );
+        if (q && Math.random() < 0.28) {
+          q.dead = 1;
+          c.pop += 1.5;
+        }
       }
 
-      if (this.auto && this.C.length < 950 && c.pop > c.cv * 0.72 && c.pop > 14 && Math.random() < 0.25) {
+      if (this.auto && this.C.length < 750 && c.pop > c.cv * 0.72 && c.pop > 14 && Math.random() < 0.25) {
         this.settle(c);
       }
     }
 
-    this.kEcon();
+    this.kEcon(warCountMap);
   }
 
-  kEcon() {
+  kEcon(warCountMap?: Map<number, number>) {
     const denom = Math.max(1, this.K.length - 1);
     const hapSorted = this.K.slice().sort((a, b) => (b.hap || 0) - (a.hap || 0));
     const milSorted = this.K.slice().sort((a, b) => (b.mil || 0) - (a.mil || 0));
@@ -1252,11 +1296,37 @@ export class RealmapSimulation {
     milSorted.forEach((z, idx) => milRank.set(z.id, idx / denom));
     goldSorted.forEach((z, idx) => goldRank.set(z.id, idx / denom));
 
+    const csByK = new Map<number, City[]>();
+    for (const c of this.C) {
+      let arr = csByK.get(c.k);
+      if (!arr) {
+        arr = [];
+        csByK.set(c.k, arr);
+      }
+      arr.push(c);
+    }
+
+    const vassalCountByK = new Map<number, number>();
+    for (const z of this.K) {
+      if (z.over != null) {
+        vassalCountByK.set(z.over, (vassalCountByK.get(z.over) || 0) + 1);
+      }
+    }
+
+    const wc = warCountMap || new Map<number, number>();
+    if (!warCountMap) {
+      for (const e in this.R) {
+        const r = this.R[e];
+        if (r.s === 'war') {
+          wc.set(r.a, (wc.get(r.a) || 0) + 1);
+          wc.set(r.b, (wc.get(r.b) || 0) + 1);
+        }
+      }
+    }
+
     for (const k of this.K) {
-      const cs = this.C.filter((c) => c.k === k.id);
-      const nw = Object.values(this.R).filter(
-        (r) => r.s === 'war' && (r.a === k.id || r.b === k.id)
-      ).length;
+      const cs = csByK.get(k.id) || [];
+      const nw = wc.get(k.id) || 0;
       const bk = cs.filter((c) => c.blk).length;
       const pp = cs.reduce((s, c) => s + c.pop, 0);
       if (k.hap == null) k.hap = 60;
@@ -1336,7 +1406,7 @@ export class RealmapSimulation {
         3;
 
       const wasE = k.emp;
-      k.emp = this.K.filter((z) => z.over === k.id).length >= 2;
+      k.emp = (vassalCountByK.get(k.id) || 0) >= 2;
       if (k.emp && !wasE) this.say(`🏰 ${k.name} has become an empire`);
       if (wasE && !k.emp) this.say(`${k.name} is no longer an empire`);
 
@@ -1373,7 +1443,7 @@ export class RealmapSimulation {
             z.id !== k.id &&
             !z.over &&
             z.mil < k.mil * 0.62 &&
-            this.C.filter((c) => c.k === z.id).length <= 3 &&
+            (csByK.get(z.id)?.length || 0) <= 3 &&
             this.peekRel(k.id, z.id).s === 'peace' &&
             this.getAffinity(k, z).score < 58
         );
@@ -1388,7 +1458,7 @@ export class RealmapSimulation {
             !z.over &&
             this.rel(k.id, z.id).s === 'war' &&
             z.mil < k.mil * 0.55 &&
-            this.C.filter((c) => c.k === z.id).length <= 2
+            (csByK.get(z.id)?.length || 0) <= 2
         );
         if (vs) {
           this.setRel(k.id, vs.id, 'peace', 0);
@@ -2280,7 +2350,7 @@ export class RealmapSimulation {
   }
 
   sigOverlay(): string {
-    return `${this.lens}:${this.sel}:${this.K.filter((z) => z.over === this.sel).map((z) => z.id)}:${this.allianceSelection || ''}:${this.tick}`;
+    return `${this.lens}:${this.sel}:${this.K.filter((z) => z.over === this.sel).map((z) => z.id)}:${this.allianceSelection || ''}:${this.ovVer}`;
   }
 
   paintOverlay(oc: HTMLCanvasElement) {
@@ -2297,10 +2367,14 @@ export class RealmapSimulation {
       return;
     }
 
-    const im = ox.createImageData(this.wd, this.ht);
+    if (!this.ovImg || this.ovImg.width !== this.wd || this.ovImg.height !== this.ht) {
+      this.ovImg = ox.createImageData(this.wd, this.ht);
+    } else {
+      this.ovImg.data.fill(0);
+    }
+    const im = this.ovImg;
     const d = im.data;
-    const kc: Record<number, Kingdom> = {};
-    for (const k of this.K) kc[k.id] = k;
+    const kc = this.kMap;
 
     const hs = new Set(
       this.allianceSelection && this.allianceSelection.length
@@ -2321,7 +2395,7 @@ export class RealmapSimulation {
     for (let i = 0; i < this.N; i++) {
       const o = this.own[i];
       if (o < 0 || this.hh[i] < 0.4) continue;
-      const k = kc[o];
+      const k = kc.get(o);
       if (!k) continue;
 
       const a = i % this.wd;
@@ -2333,11 +2407,11 @@ export class RealmapSimulation {
         (b < this.ht - 1 && this.own[i + this.wd] !== o);
 
       let rgb = k.rgb;
-      let al = isEdge ? 235 : 108;
+      let al = isEdge ? 225 : 82;
 
       if (anySel) {
         if (hs.has(o)) {
-          al = isEdge ? 255 : 178;
+          al = isEdge ? 255 : 145;
           if (isEdge) {
             rgb = [
               Math.round(rgb[0] + (255 - rgb[0]) * 0.48),
@@ -2346,7 +2420,7 @@ export class RealmapSimulation {
             ];
           }
         } else if (sb.has(o)) {
-          al = isEdge ? 245 : 145;
+          al = isEdge ? 235 : 118;
           if (isEdge) {
             rgb = [
               Math.round(rgb[0] + (255 - rgb[0]) * 0.25),
@@ -2355,7 +2429,7 @@ export class RealmapSimulation {
             ];
           }
         } else {
-          al = isEdge ? 155 : 48;
+          al = isEdge ? 140 : 38;
         }
       }
 
@@ -2401,6 +2475,7 @@ export class RealmapSimulation {
       const d = JSON.parse(s) as SimSnapshot;
       if (!d.h || d.h.length !== this.N) throw new Error('Grid dimension mismatch');
       this.K = d.K || [];
+      this.rebuildKMap();
       this.C = d.C || [];
       this.R = d.R || {};
       this.U = d.U || [];

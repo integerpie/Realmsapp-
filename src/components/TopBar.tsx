@@ -22,7 +22,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onNewWorld,
 }) => {
   return (
-    <header className="flex items-center justify-between gap-2 sm:gap-6 px-3 sm:px-6 py-2.5 sm:py-3 border-b border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-950">
+    <header className="flex items-center justify-between gap-2 sm:gap-6 px-3 sm:px-6 py-2.5 max-lg:landscape:py-1.5 sm:py-3 border-b border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-950">
       {/* Zone 1: Single-line Brand Title */}
       <h1 className="font-display text-base sm:text-xl font-bold tracking-tight text-stone-900 dark:text-stone-100 truncate min-w-0">
         <span className="sm:hidden">Realms</span>

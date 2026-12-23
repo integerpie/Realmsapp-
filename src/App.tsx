@@ -4,7 +4,7 @@ import { SidebarPanel } from './components/SidebarPanel';
 import { ToolPalette } from './components/ToolPalette';
 import { TopBar } from './components/TopBar';
 import { WorldCanvas } from './components/WorldCanvas';
-import { RealmapSimulation } from './engine/simulation';
+import { RealmapSimulation, TOOL_DEFS } from './engine/simulation';
 import type {
   AtlasDataset,
   MapLens,
@@ -23,6 +23,7 @@ export default function App() {
   const [pulse, setPulse] = useState(0);
 
   const [mobileTab, setMobileTab] = useState<MobileTab>('map');
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [tool, setTool] = useState<ToolId>('inspect');
   const [hint, setHint] = useState(
     'Tap any city or territory to inspect. Drag to pan, pinch to zoom.'
@@ -69,6 +70,55 @@ export default function App() {
       // ignore storage errors
     }
   }, [darkMode]);
+
+  // Keep fullscreen state synced if user exits via system Back / Esc
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement && isFullscreen) {
+        try {
+          (screen.orientation as unknown as { unlock?: () => void })?.unlock?.();
+        } catch {
+          // ignore
+        }
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, [isFullscreen]);
+
+  const toggleFullscreen = useCallback(async () => {
+    const next = !isFullscreen;
+    setIsFullscreen(next);
+    if (next) {
+      setMobileTab('map');
+      try {
+        if (document.documentElement.requestFullscreen) {
+          await document.documentElement.requestFullscreen();
+        }
+      } catch {
+        // Fallback smoothly to in-page fullscreen layout
+      }
+      try {
+        const ori = screen.orientation as unknown as { lock?: (m: string) => Promise<void> };
+        if (ori?.lock) await ori.lock('landscape');
+      } catch {
+        // Desktop browsers or locked webviews ignore orientation lock gracefully
+      }
+    } else {
+      try {
+        (screen.orientation as unknown as { unlock?: () => void })?.unlock?.();
+      } catch {
+        // ignore
+      }
+      try {
+        if (document.fullscreenElement) {
+          await document.exitFullscreen();
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }, [isFullscreen]);
 
   // Load AtlasDataset + WorldGridData and boot simulation
   useEffect(() => {
@@ -226,39 +276,124 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-stone-50 dark:bg-stone-950 text-stone-900 dark:text-stone-100">
-      <TopBar
-        lens={lens}
-        onLensChange={(nextLens) => {
-          setLens(nextLens);
-          sim.lens = nextLens;
-          sim.dO = true;
-          bumpPulse();
-        }}
-        preset={preset}
-        onPresetChange={setPreset}
-        onNewWorld={handleNewWorld}
-      />
+      {!isFullscreen && (
+        <TopBar
+          lens={lens}
+          onLensChange={(nextLens) => {
+            setLens(nextLens);
+            sim.lens = nextLens;
+            sim.dO = true;
+            bumpPulse();
+          }}
+          preset={preset}
+          onPresetChange={setPreset}
+          onNewWorld={handleNewWorld}
+        />
+      )}
 
-      <main className="flex-1 w-full max-w-[1640px] mx-auto px-2.5 sm:px-5 pt-2.5 sm:py-3 pb-20 lg:pb-4 flex flex-col lg:flex-row gap-3 sm:gap-4 items-start">
+      <main
+        className={
+          isFullscreen
+            ? 'fixed inset-0 z-50 bg-[#8dc0d4] dark:bg-[#122a3d]'
+            : 'flex-1 w-full max-w-[1640px] mx-auto px-2.5 sm:px-5 pt-2 sm:py-3 pb-16 max-lg:landscape:pb-12 lg:pb-4 flex flex-col lg:flex-row gap-3 sm:gap-4 items-start'
+        }
+      >
         {/* Main Interactive Stage */}
-        <section className="flex-1 min-w-0 w-full space-y-2.5 sm:space-y-3">
-          {/* Map + Tools (kept mounted across mobile tabs so simulation & camera stay live) */}
-          <div className={mobileTab === 'map' ? 'block space-y-2.5 sm:space-y-3' : 'hidden lg:block lg:space-y-3'}>
-            <ToolPalette
-              tool={tool}
-              onToolSelect={(nextTool, desc) => {
-                setTool(nextTool);
-                setHint(desc);
-              }}
-              hint={hint}
-              lens={lens}
-              onLensChange={(nextLens) => {
-                setLens(nextLens);
-                sim.lens = nextLens;
-                sim.dO = true;
-                bumpPulse();
-              }}
-            />
+        <section className={isFullscreen ? 'w-full h-full relative' : 'flex-1 min-w-0 w-full space-y-2 sm:space-y-3'}>
+          <div
+            className={
+              isFullscreen
+                ? 'w-full h-full relative'
+                : mobileTab === 'map'
+                  ? 'block space-y-2 sm:space-y-3'
+                  : 'hidden lg:block lg:space-y-3'
+            }
+          >
+            {isFullscreen ? (
+              /* Floating Compact HUD for Fullscreen / Landscape Play */
+              <>
+                <div className="absolute top-2.5 left-2.5 right-14 z-20 flex items-center gap-1.5 overflow-x-auto atlas-scroll rounded-xl border border-stone-200/80 dark:border-stone-700/80 bg-white/90 dark:bg-stone-900/90 backdrop-blur-md p-1.5 shadow-sm">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = lens === 'realms' ? 'terrain' : 'realms';
+                      setLens(next);
+                      sim.lens = next;
+                      sim.dO = true;
+                      bumpPulse();
+                    }}
+                    className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-stone-100 dark:bg-stone-800 text-stone-800 dark:text-stone-100 shrink-0"
+                  >
+                    {lens === 'realms' ? 'Realms' : 'Terrain'}
+                  </button>
+                  {TOOL_DEFS.map((t, index) => {
+                    if (t.id === 'sep') return null;
+                    const active = tool === t.id;
+                    return (
+                      <button
+                        key={`fs-${t.id}-${index}`}
+                        type="button"
+                        onClick={() => {
+                          setTool(t.id as ToolId);
+                          setHint(t.desc);
+                        }}
+                        className={`inline-flex items-center gap-1 px-2 py-1 text-xs rounded-lg whitespace-nowrap shrink-0 transition-colors ${
+                          active
+                            ? 'bg-teal-700 dark:bg-teal-600 text-white'
+                            : 'text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800'
+                        }`}
+                      >
+                        <span>{t.icon}</span>
+                        <span>{t.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="absolute top-14 left-2.5 z-20 flex items-center gap-1 rounded-xl border border-stone-200/80 dark:border-stone-700/80 bg-white/90 dark:bg-stone-900/90 backdrop-blur-md px-2 py-1 text-xs shadow-sm">
+                  {(
+                    [
+                      [0, '⏸'],
+                      [1, '1×'],
+                      [3, '3×'],
+                      [8, '8×'],
+                    ] as const
+                  ).map(([sVal, label]) => (
+                    <button
+                      key={`fs-sp-${sVal}`}
+                      type="button"
+                      onClick={() => setSpeed(sVal)}
+                      className={`px-2 py-0.5 rounded-md font-medium ${
+                        speed === sVal
+                          ? 'bg-teal-700 dark:bg-teal-600 text-white'
+                          : 'text-stone-700 dark:text-stone-300'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                  <span className="font-mono tabular-nums text-[11px] text-stone-500 dark:text-stone-400 px-1.5">
+                    Y{(sim.tick / 70) | 0} · {sim.C.length}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <ToolPalette
+                tool={tool}
+                onToolSelect={(nextTool, desc) => {
+                  setTool(nextTool);
+                  setHint(desc);
+                }}
+                hint={hint}
+                lens={lens}
+                onLensChange={(nextLens) => {
+                  setLens(nextLens);
+                  sim.lens = nextLens;
+                  sim.dO = true;
+                  bumpPulse();
+                }}
+              />
+            )}
 
             <WorldCanvas
               sim={sim}
@@ -267,276 +402,286 @@ export default function App() {
               speed={speed}
               lens={lens}
               darkMode={darkMode}
+              isFullscreen={isFullscreen}
+              onToggleFullscreen={toggleFullscreen}
               kingdomNameInput={kingdomNameInput}
               focusRequest={focusRequest}
               onStatePulse={bumpPulse}
               onHintChange={setHint}
             />
 
-            {/* Compact Speed & Brush Bar (always right under the map on mobile & web) */}
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 px-3 py-2 text-xs">
-              <div className="flex items-center gap-1">
-                {(
-                  [
-                    [0, '⏸'],
-                    [1, '1×'],
-                    [3, '3×'],
-                    [8, '8×'],
-                  ] as const
-                ).map(([sVal, label]) => (
-                  <button
-                    key={sVal}
-                    type="button"
-                    onClick={() => setSpeed(sVal)}
-                    className={`min-w-[34px] min-h-[32px] lg:min-h-0 px-2.5 py-1 rounded-md font-medium transition-colors ${
-                      speed === sVal
-                        ? 'bg-teal-700 dark:bg-teal-600 text-white'
-                        : 'bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-200 dark:hover:bg-stone-700'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+            {/* Compact Speed & Brush Bar (hidden inside fullscreen where floating pill is shown) */}
+            {!isFullscreen && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 px-3 py-1.5 sm:py-2 text-xs">
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      [0, '⏸'],
+                      [1, '1×'],
+                      [3, '3×'],
+                      [8, '8×'],
+                    ] as const
+                  ).map(([sVal, label]) => (
+                    <button
+                      key={sVal}
+                      type="button"
+                      onClick={() => setSpeed(sVal)}
+                      className={`min-w-[34px] min-h-[30px] lg:min-h-0 px-2.5 py-1 rounded-md font-medium transition-colors ${
+                        speed === sVal
+                          ? 'bg-teal-700 dark:bg-teal-600 text-white'
+                          : 'bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-200 dark:hover:bg-stone-700'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
 
-              <label className="inline-flex items-center gap-2 text-stone-600 dark:text-stone-300 px-1">
-                <span className="whitespace-nowrap">Brush {brush}</span>
-                <input
-                  type="range"
-                  min={1}
-                  max={8}
-                  value={brush}
-                  onChange={(e) => setBrush(Number(e.target.value))}
-                  className="w-16 sm:w-20 accent-teal-700"
-                />
-              </label>
-
-              <div className="flex items-center gap-2 ml-auto">
-                <span className="font-mono tabular-nums text-stone-500 dark:text-stone-400">
-                  Y{(sim.tick / 70) | 0} · {sim.C.length} cities
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setDarkMode((d) => !d)}
-                  aria-label="Toggle light or dark theme"
-                  className="p-1.5 rounded-md border border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800"
-                >
-                  {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* World Rules, Save/Export & Chronicle (visible inline on lg+, dedicated World tab on mobile) */}
-          <div className={mobileTab === 'world' ? 'block space-y-3' : 'hidden lg:block lg:space-y-3'}>
-            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 px-3 py-2.5 text-xs">
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                <label className="inline-flex items-center gap-1.5 text-stone-600 dark:text-stone-300 cursor-pointer min-h-[28px]">
+                <label className="inline-flex items-center gap-2 text-stone-600 dark:text-stone-300 px-1">
+                  <span className="whitespace-nowrap">Brush {brush}</span>
                   <input
-                    type="checkbox"
-                    checked={autoColonize}
-                    onChange={(e) => {
-                      const v = e.target.checked;
-                      setAutoColonize(v);
-                      sim.auto = v;
-                    }}
-                    className="accent-teal-700"
+                    type="range"
+                    min={1}
+                    max={8}
+                    value={brush}
+                    onChange={(e) => setBrush(Number(e.target.value))}
+                    className="w-16 sm:w-20 accent-teal-700"
                   />
-                  <span>Auto colonize</span>
                 </label>
 
-                <label className="inline-flex items-center gap-1.5 text-stone-600 dark:text-stone-300 cursor-pointer min-h-[28px]">
-                  <input
-                    type="checkbox"
-                    checked={autoDiplo}
-                    onChange={(e) => {
-                      const v = e.target.checked;
-                      setAutoDiplo(v);
-                      sim.aid = v;
-                    }}
-                    className="accent-teal-700"
-                  />
-                  <span>Auto diplomacy</span>
-                </label>
-
-                <label
-                  title="Stops all wars and blocks automatic ones. Manual war declarations still work."
-                  className="inline-flex items-center gap-1.5 text-stone-600 dark:text-stone-300 cursor-pointer min-h-[28px]"
-                >
-                  <input
-                    type="checkbox"
-                    checked={noWar}
-                    onChange={(e) => {
-                      const v = e.target.checked;
-                      setNoWar(v);
-                      sim.nowar = v;
-                      if (v) sim.peaceAll();
-                      else sim.say('⚔ War is possible again');
-                      bumpPulse();
-                    }}
-                    className="accent-teal-700"
-                  />
-                  <span>No war</span>
-                </label>
-
-                <label className="inline-flex items-center gap-1.5 text-stone-600 dark:text-stone-300 cursor-pointer min-h-[28px]">
-                  <input
-                    type="checkbox"
-                    checked={noRevolt}
-                    onChange={(e) => {
-                      const v = e.target.checked;
-                      setNoRevolt(v);
-                      sim.norev = v;
-                      sim.say(
-                        v
-                          ? '🛑 No-revolt mode: cities and vassals stay loyal'
-                          : '✊ Revolts are possible again'
-                      );
-                      bumpPulse();
-                    }}
-                    className="accent-teal-700"
-                  />
-                  <span>No revolt</span>
-                </label>
-              </div>
-
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <button
-                  type="button"
-                  onClick={handleSave}
-                  className="px-2.5 py-1.5 lg:py-1 rounded-md border border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800"
-                >
-                  Save
-                </button>
-                <button
-                  type="button"
-                  onClick={handleLoad}
-                  className="px-2.5 py-1.5 lg:py-1 rounded-md border border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800"
-                >
-                  Load
-                </button>
-                <button
-                  type="button"
-                  onClick={handleExport}
-                  className="px-2.5 py-1.5 lg:py-1 rounded-md border border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800"
-                >
-                  Export
-                </button>
-                <button
-                  type="button"
-                  onClick={handleImport}
-                  className="px-2.5 py-1.5 lg:py-1 rounded-md border border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800"
-                >
-                  Import
-                </button>
-              </div>
-            </div>
-
-            {ioOpen && (
-              <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 p-3 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-stone-700 dark:text-stone-300">
-                    World Snapshot JSON
+                <div className="flex items-center gap-2 ml-auto">
+                  <span className="font-mono tabular-nums text-stone-500 dark:text-stone-400">
+                    Y{(sim.tick / 70) | 0} · {sim.C.length} cities
                   </span>
                   <button
                     type="button"
-                    onClick={() => setIoOpen(false)}
-                    className="text-stone-500 hover:text-stone-800 dark:hover:text-stone-200"
+                    onClick={() => setDarkMode((d) => !d)}
+                    aria-label="Toggle light or dark theme"
+                    className="p-1.5 rounded-md border border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800"
                   >
-                    Close
+                    {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
                   </button>
                 </div>
-                <textarea
-                  value={ioText}
-                  onChange={(e) => setIoText(e.target.value)}
-                  placeholder="Paste exported save JSON here, then click Import..."
-                  className="w-full h-24 rounded-lg border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-950 p-2 font-mono text-[11px] text-stone-800 dark:text-stone-200"
-                />
               </div>
             )}
+          </div>
 
-            {/* Chronicle */}
-            <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 p-3">
-              <h3 className="text-xs font-semibold text-stone-700 dark:text-stone-300 mb-2">
-                Chronicle
-              </h3>
-              <div className="max-h-60 lg:max-h-40 overflow-y-auto atlas-scroll space-y-1 text-xs">
-                {sim.LOG.map((entry, idx) => (
-                  <div
-                    key={`${idx}-${entry.slice(0, 16)}`}
-                    className={
-                      idx === 0
-                        ? 'text-stone-900 dark:text-stone-100 font-medium'
-                        : 'text-stone-500 dark:text-stone-400'
-                    }
+          {/* World Rules, Save/Export & Chronicle */}
+          {!isFullscreen && (
+            <div className={mobileTab === 'world' ? 'block space-y-3' : 'hidden lg:block lg:space-y-3'}>
+              <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 px-3 py-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                  <label className="inline-flex items-center gap-1.5 text-stone-600 dark:text-stone-300 cursor-pointer min-h-[28px]">
+                    <input
+                      type="checkbox"
+                      checked={autoColonize}
+                      onChange={(e) => {
+                        const v = e.target.checked;
+                        setAutoColonize(v);
+                        sim.auto = v;
+                      }}
+                      className="accent-teal-700"
+                    />
+                    <span>Auto colonize</span>
+                  </label>
+
+                  <label className="inline-flex items-center gap-1.5 text-stone-600 dark:text-stone-300 cursor-pointer min-h-[28px]">
+                    <input
+                      type="checkbox"
+                      checked={autoDiplo}
+                      onChange={(e) => {
+                        const v = e.target.checked;
+                        setAutoDiplo(v);
+                        sim.aid = v;
+                      }}
+                      className="accent-teal-700"
+                    />
+                    <span>Auto diplomacy</span>
+                  </label>
+
+                  <label
+                    title="Stops all wars and blocks automatic ones. Manual war declarations still work."
+                    className="inline-flex items-center gap-1.5 text-stone-600 dark:text-stone-300 cursor-pointer min-h-[28px]"
                   >
-                    {entry}
+                    <input
+                      type="checkbox"
+                      checked={noWar}
+                      onChange={(e) => {
+                        const v = e.target.checked;
+                        setNoWar(v);
+                        sim.nowar = v;
+                        if (v) sim.peaceAll();
+                        else sim.say('⚔ War is possible again');
+                        bumpPulse();
+                      }}
+                      className="accent-teal-700"
+                    />
+                    <span>No war</span>
+                  </label>
+
+                  <label className="inline-flex items-center gap-1.5 text-stone-600 dark:text-stone-300 cursor-pointer min-h-[28px]">
+                    <input
+                      type="checkbox"
+                      checked={noRevolt}
+                      onChange={(e) => {
+                        const v = e.target.checked;
+                        setNoRevolt(v);
+                        sim.norev = v;
+                        sim.say(
+                          v
+                            ? '🛑 No-revolt mode: cities and vassals stay loyal'
+                            : '✊ Revolts are possible again'
+                        );
+                        bumpPulse();
+                      }}
+                      className="accent-teal-700"
+                    />
+                    <span>No revolt</span>
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={handleSave}
+                    className="px-2.5 py-1.5 lg:py-1 rounded-md border border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800"
+                  >
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLoad}
+                    className="px-2.5 py-1.5 lg:py-1 rounded-md border border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800"
+                  >
+                    Load
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExport}
+                    className="px-2.5 py-1.5 lg:py-1 rounded-md border border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800"
+                  >
+                    Export
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleImport}
+                    className="px-2.5 py-1.5 lg:py-1 rounded-md border border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800"
+                  >
+                    Import
+                  </button>
+                </div>
+              </div>
+
+              {ioOpen && (
+                <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 p-3 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-stone-700 dark:text-stone-300">
+                      World Snapshot JSON
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIoOpen(false)}
+                      className="text-stone-500 hover:text-stone-800 dark:hover:text-stone-200"
+                    >
+                      Close
+                    </button>
                   </div>
-                ))}
+                  <textarea
+                    value={ioText}
+                    onChange={(e) => setIoText(e.target.value)}
+                    placeholder="Paste exported save JSON here, then click Import..."
+                    className="w-full h-24 rounded-lg border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-950 p-2 font-mono text-[11px] text-stone-800 dark:text-stone-200"
+                  />
+                </div>
+              )}
+
+              {/* Chronicle */}
+              <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 p-3">
+                <h3 className="text-xs font-semibold text-stone-700 dark:text-stone-300 mb-2">
+                  Chronicle
+                </h3>
+                <div className="max-h-60 lg:max-h-40 overflow-y-auto atlas-scroll space-y-1 text-xs">
+                  {sim.LOG.map((entry, idx) => (
+                    <div
+                      key={`${idx}-${entry.slice(0, 16)}`}
+                      className={
+                        idx === 0
+                          ? 'text-stone-900 dark:text-stone-100 font-medium'
+                          : 'text-stone-500 dark:text-stone-400'
+                      }
+                    >
+                      {entry}
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
-          </div>
+          )}
         </section>
 
         {/* Right Sidebar Inspector (desktop side-by-side, mobile Realms tab) */}
-        <div className={mobileTab === 'realms' ? 'w-full block' : 'hidden lg:block'}>
-          <SidebarPanel
-            sim={sim}
-            pulse={pulse}
-            kingdomNameInput={kingdomNameInput}
-            onKingdomNameChange={setKingdomNameInput}
-            allianceNameInput={allianceNameInput}
-            onAllianceNameChange={setAllianceNameInput}
-            onCenterCity={handleCenterCity}
-            onMutate={bumpPulse}
-          />
-        </div>
+        {!isFullscreen && (
+          <div className={mobileTab === 'realms' ? 'w-full block' : 'hidden lg:block'}>
+            <SidebarPanel
+              sim={sim}
+              pulse={pulse}
+              kingdomNameInput={kingdomNameInput}
+              onKingdomNameChange={setKingdomNameInput}
+              allianceNameInput={allianceNameInput}
+              onAllianceNameChange={setAllianceNameInput}
+              onCenterCity={handleCenterCity}
+              onMutate={bumpPulse}
+            />
+          </div>
+        )}
       </main>
 
       {/* Mobile Bottom Navigation Bar */}
-      <nav
-        aria-label="Mobile View Switcher"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-stone-200 dark:border-stone-800 bg-white/95 dark:bg-stone-950/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
-      >
-        <div className="grid grid-cols-3 h-14 max-w-lg mx-auto">
-          <button
-            type="button"
-            onClick={() => setMobileTab('map')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-              mobileTab === 'map'
-                ? 'text-teal-700 dark:text-teal-400'
-                : 'text-stone-500 dark:text-stone-400'
-            }`}
-          >
-            <Globe2 className="w-4 h-4" />
-            <span>Map</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setMobileTab('realms')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-              mobileTab === 'realms'
-                ? 'text-teal-700 dark:text-teal-400'
-                : 'text-stone-500 dark:text-stone-400'
-            }`}
-          >
-            <Crown className="w-4 h-4" />
-            <span>Realms ({sim.K.length})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setMobileTab('world')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-              mobileTab === 'world'
-                ? 'text-teal-700 dark:text-teal-400'
-                : 'text-stone-500 dark:text-stone-400'
-            }`}
-          >
-            <ScrollText className="w-4 h-4" />
-            <span>Rules &amp; Log</span>
-          </button>
-        </div>
-      </nav>
+      {!isFullscreen && (
+        <nav
+          aria-label="Mobile View Switcher"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-stone-200 dark:border-stone-800 bg-white/95 dark:bg-stone-950/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
+        >
+          <div className="grid grid-cols-3 h-13 max-lg:landscape:h-11 max-w-lg mx-auto">
+            <button
+              type="button"
+              onClick={() => setMobileTab('map')}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+                mobileTab === 'map'
+                  ? 'text-teal-700 dark:text-teal-400'
+                  : 'text-stone-500 dark:text-stone-400'
+              }`}
+            >
+              <Globe2 className="w-4 h-4" />
+              <span>Map</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileTab('realms')}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+                mobileTab === 'realms'
+                  ? 'text-teal-700 dark:text-teal-400'
+                  : 'text-stone-500 dark:text-stone-400'
+              }`}
+            >
+              <Crown className="w-4 h-4" />
+              <span>Realms ({sim.K.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileTab('world')}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+                mobileTab === 'world'
+                  ? 'text-teal-700 dark:text-teal-400'
+                  : 'text-stone-500 dark:text-stone-400'
+              }`}
+            >
+              <ScrollText className="w-4 h-4" />
+              <span>Rules &amp; Log</span>
+            </button>
+          </div>
+        </nav>
+      )}
     </div>
   );
 }
